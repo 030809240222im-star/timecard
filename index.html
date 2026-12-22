@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>タイムカード集計</title>
+<meta name="description" content="タイムカードの写真から、日ごとの就業時間と月の合計を表にするアプリ。読み取りは端末の中だけで行い、写真は外へ送りません。">
+<meta name="theme-color" content="#f5bfb0" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#25110d" media="(prefers-color-scheme: dark)">
+<!-- このページから外への通信は、ブラウザが止める（connect-src 'self'） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="タイムカード"><link rel="stylesheet" href="fonts/fonts.css">
+<style>
+/* 紙=白 印刷=朱 打刻=青紫のインク 手で直した時刻=ペン字 確かめてほしい所=黄色のマーカー */
+:root{color-scheme:light dark;--bg:light-dark(#f5bfb0,#25110d);--shade:light-dark(#e59f8d,#150806);--card:light-dark(#fffdfc,#3d2922);--tint:light-dark(#fdeee9,#4d372f);--line:light-dark(#e9a593,#825648);--form:light-dark(#b3311a,#f3a28e);--text:light-dark(#2a1512,#f8e9e4);--ink:light-dark(#2c2f92,#c8cbff);--on:light-dark(#fff,#1a1b44);--pen:light-dark(#111,#fff);--mark:#ffe14a;--sun:light-dark(#cf2417,#ff9a8a);--sat:light-dark(#1f57b0,#9cc2ff);--stamp:"TC Dot","MS Gothic","Osaka-Mono",monospace;--hand:"TC Pen","YuKyokasho",cursive}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 "TC Gothic","BIZ UDPGothic","Hiragino Sans","Noto Sans JP",sans-serif;overflow-x:clip;padding-bottom:var(--dock,24px)}
+h1,h2,p,dl,dd,ol{margin:0;padding:0}p{text-wrap:pretty}h2{font-size:clamp(26px,4.4vw,40px);line-height:1.3}h2 span{display:inline-block}
+button,select,input{font:inherit;color:inherit}button{cursor:pointer}
+main,#nav{width:min(1240px,100%);margin:0 auto;padding-inline:max(16px,2.5vw)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:4px 18px;border:2px solid var(--ink);border-radius:8px;background:none;color:var(--ink);font-weight:700;line-height:1.3}
+.btn.go{background:var(--ink);color:var(--on)}.btn:disabled{opacity:.5;cursor:default}
+.lnk{min-height:44px;padding:0;border:0;background:none;color:var(--ink);font-weight:700;text-decoration:underline;text-underline-offset:4px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+:focus-visible,.btn:focus-within{outline:3px solid var(--ink);outline-offset:2px}
+.scroll{overflow-x:auto}small,.fine{font-size:14px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#top{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px max(16px,2.5vw)}#top h1{font-size:20px;line-height:1.2;white-space:nowrap}
+#nav{display:flex;gap:12px;align-items:center;justify-content:space-between;padding-block:4px 14px}
+#nav [role=tablist]{display:flex;border:2px solid var(--ink);border-radius:8px;overflow:hidden}
+#nav [role=tab]{min-height:44px;padding:0 20px;border:0;background:none;color:var(--ink);font-weight:700}
+#nav [aria-selected=true]{background:var(--ink);color:var(--on)}
+</style>
+<header id="top"><h1>タイムカード集計</h1></header>
+<div id="nav">
+  <div role="tablist" aria-label="表の切り替え">
+    <button role="tab" id="td" aria-controls="day" aria-selected="true">日ごと</button>
+    <button role="tab" id="tm" aria-controls="mon" aria-selected="false">月ごと</button>
+  </div>
+  <button class="btn" id="more" hidden>写真を追加</button>
+</div>
+<main>
+
+<style>
+#feed{display:grid;gap:20px;justify-items:center;text-align:center;padding-block:6px 32px}
+#say{max-width:620px;width:100%}#say p{margin-top:8px}#gauge{height:10px;margin-top:12px;border-radius:5px;background:var(--shade);overflow:hidden}#gauge i{display:block;height:100%;width:0;background:var(--ink);transition:width .3s}
+#cta{display:grid;align-content:start;gap:12px;width:min(100%,460px)}#cta>div{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:10px}
+#cta .btn{min-height:56px;position:relative}#cta .fine{line-height:1.6}#cta .safe{font-weight:700}#cta .or{gap:4px 20px;display:flex;flex-wrap:wrap;justify-content:center}
+@media (hover:hover) and (pointer:fine){#camL{display:none}}
+.rec{width:min(100%,400px);position:relative}
+.mouth{position:relative;z-index:1;width:54%;height:clamp(150px,42vw,236px);margin:0 auto;overflow:hidden}
+.slip{position:absolute;inset:0 0 -70px;padding:12px 10px 0;background:var(--card);color:var(--form);border-radius:8px 8px 0 0;clip-path:polygon(0 0,calc(100% - 22px) 0,100% 22px,100% 100%,0 100%);transition:transform .7s cubic-bezier(.3,0,.2,1)}
+.on .slip{transform:translateY(34%)}
+.slip p{font-size:14px;font-weight:700;margin:0 0 6px}
+.slip li{display:grid;grid-template-columns:2fr 4fr 4fr;list-style:none;border:solid var(--line);border-width:0 0 1px 1px;font:17px/27px var(--stamp);color:var(--ink);text-align:center}
+.slip li>*{border-right:1px solid var(--line);font-style:normal;font-weight:400;height:27px;overflow:hidden}
+.slip li:first-child{border-top-width:1px}.slip li:first-child,.slip b{font:13px/27px "TC Gothic",sans-serif;color:var(--form)}
+.box{display:block;width:100%;margin-top:-6.4%;--m1:light-dark(#f4eee5,#cfc4b8);--m2:light-dark(#dacfc1,#a99c8f);--m3:light-dark(#fffbf4,#e6ddd2)}
+.box text{font-family:"TC Gothic",sans-serif;font-weight:700;text-anchor:middle}#lcd{font:32px var(--stamp)}
+@media (min-width:820px){#feed{grid-template:"say rec" auto "cta rec" 1fr/1.1fr 1fr;justify-items:start;text-align:left;column-gap:5vw;padding-top:28px}#say{grid-area:say}#cta{grid-area:cta}.rec{grid-area:rec;width:min(100%,460px);justify-self:center}#cta .or{justify-content:flex-start}}
+</style>
+<p id="open" hidden>保存した表を開いています…</p>
+<section id="feed" aria-labelledby="lead">
+  <div id="say">
+    <h2 id="lead"><span>タイムカードの</span><span>写真から、</span><span>日ごとと月の</span><span>就業時間を</span><span>表にします</span></h2>
+    <p id="prog" role="status" hidden></p>
+    <div id="gauge" hidden><i></i></div>
+  </div>
+  <div class="rec" id="rec" aria-hidden="true">
+    <div class="mouth"><div class="slip"><p>タイムカード</p><ol id="live"></ol></div></div>
+    <svg class="box" viewBox="0 0 360 214">
+      <path d="M18 194h336l-18 20H36z" fill="var(--shade)"/>
+      <path d="M34 8h292l28 30H6z" fill="var(--m3)"/>
+      <path d="M6 38h348v150q0 12-12 12H18q-12 0-12-12z" fill="var(--m1)"/>
+      <path d="M318 38h36v150q0 12-12 12h-40z" fill="var(--m2)"/>
+      <path d="M6 38h348v4H6z" fill="var(--m3)"/>
+      <path d="M78 18h204l7 9H71z" fill="#3a2722"/>
+      <circle cx="87" cy="121" r="55" fill="var(--m2)"/><circle cx="84" cy="117" r="54" fill="#fffdfa"/>
+      <circle cx="84" cy="117" r="46.5" fill="none" stroke="#2a1512" stroke-width="7" stroke-dasharray="3 21.347" stroke-dashoffset="1.5"/>
+      <path id="hh" d="M84 122V91" stroke="#2a1512" stroke-width="7" stroke-linecap="round"/>
+      <path id="mh" d="M84 124V78" stroke="#2a1512" stroke-width="4.5" stroke-linecap="round"/>
+      <circle cx="84" cy="117" r="5" fill="#b3311a"/>
+      <rect x="160" y="64" width="138" height="52" rx="5" fill="#23265c"/><path d="M165 64h128q5 0 5 5v4H160v-4q0-5 5-5z" fill="#171943"/>
+      <text id="lcd" x="229" y="102" fill="#dfe2ff"></text>
+      <rect x="160" y="130" width="63" height="44" rx="6" fill="#1d2070"/><rect x="160" y="130" width="63" height="39" rx="6" fill="#2c2f92"/><text x="191.500" y="155" font-size="15" fill="#fff">出勤</text>
+      <rect x="235" y="130" width="63" height="44" rx="6" fill="#842311"/><rect x="235" y="130" width="63" height="39" rx="6" fill="#b3311a"/><text x="266.500" y="155" font-size="15" fill="#fff">退勤</text>
+    </svg>
+  </div>
+  <div id="cta">
+    <div id="pickers">
+      <label class="btn go" id="camL">カメラで撮る<input class="vh" id="cam" type="file" accept="image/*" capture="environment"></label>
+      <label class="btn go">写真を選ぶ<input class="vh" id="pick" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+    </div>
+    <button class="btn" id="stop" hidden>読み取りをやめる</button>
+    <p class="fine" id="fine">手書きの数字も読みます。自信がない欄は保留にするので、あとから自分で入力できます。表と裏、何人分でもまとめて選べます。</p>
+    <p class="fine safe" id="safe">写真はこの端末の中だけで読み取り、外へは送りません。</p>
+    <div class="or" id="or"><button class="lnk" id="demo">サンプルのカードで試す</button><button class="lnk" id="blank">手入力で表を作る</button><button class="lnk" id="back" hidden>表に戻る</button></div>
+  </div>
+  <details id="help"><summary>使い方とご注意</summary>
+    <ul>
+      <li>カード全体が入るように、明るい所で真上から撮ってください。影やピンぼけがあると、保留が増えます。</li>
+      <li>はじめの1回だけ、読み取りの部品（約10MB）を受け取ります。そのあとは電波がなくても使えます。</li>
+      <li>表は、このブラウザの中にだけ保存します。ブラウザのデータを消すとなくなるので、「月ごと」の画面でバックアップを保存してください。</li>
+      <li>iPhoneのSafariでは、7日ほど使わないと、保存した表が自動で消えることがあります。共有ボタンから「ホーム画面に追加」して、そこから使ってください。</li>
+      <li>計算は目安です。給与に使う前に、元のカードと就業規則で確かめてください。</li>
+      <li>使っている部品は<a href="LICENSES.txt">ライセンス一覧</a>にあります。</li>
+    </ul></details>
+</section>
+
+<style>
+#help{width:min(100%,620px);text-align:left;font-size:14px}#help summary{min-height:44px;display:flex;align-items:center;justify-content:center;gap:6px;color:var(--ink);font-weight:700;cursor:pointer}#help summary::before{content:"＋"}#help[open] summary::before{content:"－"}#help ul{margin:0;padding:12px 16px 12px 32px;background:var(--card);border-radius:10px}#help li+li{margin-top:6px}#help a{color:var(--ink)}
+@media (min-width:820px){#help{grid-column:1/-1;justify-self:center}}
+#chips{display:flex;gap:8px;padding:2px 0 12px}#chips button{flex:none;min-height:44px;padding:0 14px;border:0;border-radius:8px 8px 0 0;background:var(--shade);color:var(--text)}
+#chips [aria-pressed=true]{background:var(--card);font-weight:700}#chips i{display:inline-block;width:10px;height:10px;margin-left:8px;border-radius:50%;background:var(--mark);outline:1px solid var(--text)}
+#cols{display:grid;gap:16px;align-items:start;max-width:860px;margin:0 auto}
+#cols.two{max-width:none}
+@media (min-width:1000px){#cols.two{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}}
+.tc{container-type:inline-size;background:var(--card);border-radius:10px;clip-path:polygon(0 0,calc(100% - 30px) 0,100% 30px,100% 100%,0 100%);padding:16px clamp(8px,2.5vw,24px) 20px}
+.ch{display:flex;flex-wrap:wrap;gap:6px 24px;align-items:center;padding-right:24px;color:var(--form)}
+.ym{display:flex;align-items:center;gap:4px;font-weight:700}.ym select{min-height:44px;padding:0 4px;border:0;border-bottom:1px solid var(--line);background:var(--card);color:var(--text);font:26px var(--stamp)}
+.nm{display:flex;align-items:center;gap:10px;flex:1 1 200px}.nm input{flex:1;height:44px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--text);font-size:18px;border-radius:0}
+.ask1 select,.ask1 input{background:var(--mark)!important;color:#23133f!important}
+.sum{display:grid;grid-template-columns:auto 1fr;gap:4px 24px;align-items:end;margin-top:14px}
+.sum .big span,.sum dt{color:var(--form);font-size:14px}.sum b{display:block;font:400 clamp(52px,17cqi,84px)/1 var(--stamp);color:var(--ink);letter-spacing:-.02em}
+.sum dl{display:grid;gap:2px 20px;font-size:16px}.sum dl div{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line)}.sum dd{font-weight:700;white-space:nowrap}
+@container (min-width:620px){.sum dl{grid-template-columns:1fr 1fr}}
+#warn{margin-top:10px;font-weight:700;color:var(--sun)}
+#rule{margin-top:10px;font-size:14px}.lnks{display:flex;flex-wrap:wrap;gap:0 24px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 16px}.acts .btn{flex:1 1 auto;padding-inline:clamp(8px,3cqi,14px)}.acts .lnk{padding:0 6px}
+#days{width:100%;border-collapse:collapse;display:block}#days thead,#days tbody,#days tfoot{display:block}
+#days tr{display:grid;grid-template-columns:13.5fr 18.5fr 18.5fr 16fr 18.5fr 15fr;border-left:1px solid var(--line)}#days tfoot tr{grid-template-columns:13.5fr 18.5fr 18.5fr 34.5fr 15fr}
+#days th,#days td{border:solid var(--line);border-width:0 1px 1px 0;padding:0;height:44px;display:grid;place-items:center;font-weight:400}
+#days thead tr{position:sticky;top:0;z-index:2;background:var(--card)}#days thead th{height:32px;border-top-width:1px;color:var(--form);font-size:13px}
+#days .n{display:none}#days .memo{grid-column:2/-1;height:auto;min-height:44px;display:none;grid-template-columns:1fr auto;gap:0 10px;padding:0 10px}
+#days .has .memo,#days .open .memo{display:grid}#days .has th,#days .open th{grid-row:span 2;height:auto}
+#days .dn{width:100%;height:100%;border:0;background:none;color:var(--form);font-size:16px;line-height:1.1;padding:0;white-space:nowrap;letter-spacing:-.03em}.dn small{margin-left:2px;font-size:13px}
+#days .w0{background:var(--tint)}#days .w6{background:var(--tint)}.w0 .dn{color:var(--sun)!important}.w6 .dn{color:var(--sat)!important}
+#days input{width:100%;height:43px;border:0;border-radius:0;background:none;text-align:center;font:20px var(--stamp);color:var(--ink);padding:0}
+#days td[data-c]>input:not(:focus){transform:rotate(calc(var(--r,0)*.6deg)) translateY(calc(var(--r,0)*.7px))}
+#days .pen>input{font:600 19px var(--hand);color:var(--pen)}
+#days .auto>input{font:16px "TC Gothic","Hiragino Sans",sans-serif;color:var(--form);opacity:.85}
+#days .chk>input{background:var(--mark);color:#23265c}#days .now>input{outline:3px solid var(--ink);outline-offset:-3px}
+#days .hold>input{background:var(--mark)}#days .hold>input::placeholder{color:#23265c;opacity:1;font:700 14px "TC Gothic",sans-serif}#days .gone{box-shadow:inset 0 0 0 2px var(--sun)}#days .gone>input::placeholder{color:var(--sun);opacity:1;font:13px "TC Gothic",sans-serif}
+#days td.w{font-weight:700;font-size:17px}#days td.o,#days td.n{font-size:16px}
+#days .memo input{text-align:left;font:16px "TC Gothic","Hiragino Sans",sans-serif;color:var(--text)}.memo span{font-size:14px;white-space:nowrap}#days .memo input::placeholder{color:transparent}#days .open .memo input::placeholder,#days .memo input:focus::placeholder{color:var(--form);opacity:.8}.memo .md{display:none}#days .open .md{display:inline}
+#days tfoot td,#days tfoot th{height:52px;color:var(--text);font-weight:700;background:var(--tint)}#days tfoot td,#days tfoot td.o{font-size:14px;letter-spacing:-.02em}#days tfoot td.w{font-size:19px;justify-items:end;padding-right:8px}#days tfoot .b{display:none}
+@container (min-width:620px){#days tr,#days tfoot tr{grid-template-columns:58px 84px 84px 72px 80px 64px 64px 1fr}#days tfoot .b{display:grid}#days tfoot .w{justify-items:center;padding:0}#days .open td,#days .open .memo{height:auto;min-height:44px}#days .open .memo{grid-template-columns:1fr;padding-block:4px}#days .open .memo input{height:34px}#days .n{display:grid}#days .memo{display:grid;grid-column:auto;height:44px}#days tfoot td,#days tfoot td.o{font-size:16px}#days thead .memo{height:32px;min-height:0;place-items:center start}#days tfoot .memo{height:52px}#days .has th,#days .open th{grid-row:auto}.memo .ng{display:none}#days .dn{font-size:17px}}
+@container (min-width:800px){#days tr,#days tfoot tr{grid-template-columns:70px 92px 92px 80px 88px 72px 72px 1fr}.memo .md{display:inline}}
+#foot{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:center;margin-top:12px}#sv{flex:1 1 200px;font-size:14px}
+#pic{background:var(--card);border-radius:10px;overflow:hidden;position:sticky;top:0;z-index:4;display:grid;grid-template-rows:1fr auto;height:44vh;border-bottom:6px solid var(--shade)}
+#pan>div{position:relative;margin:0 auto}#pan i{position:absolute;border:4px solid var(--mark);outline:2px solid #2a1512;border-radius:4px}#pan{overflow:auto;background:#3a2722;overscroll-behavior:contain}#pan img{display:block;width:100%}
+#pbar{display:flex;gap:2px;align-items:center;padding:2px 8px;overflow-x:auto}#pbar button{flex:none;min-width:44px;min-height:44px;padding:0 8px;border:0;background:none;color:var(--ink);font-weight:700;white-space:nowrap}#pbar .sp{flex:1}
+@media (min-width:1000px){#pic{height:calc(100vh - var(--dock,28px) - 4px);top:12px;border:0;grid-template-rows:auto 1fr}#pbar{order:-1}}
+</style>
+<section id="day" role="tabpanel" aria-labelledby="td" hidden>
+  <div id="chips" class="scroll" role="group" aria-label="表を選ぶ"></div>
+  <div id="cols">
+    <aside id="pic" aria-label="元の写真" hidden>
+      <div id="pan" tabindex="0"><div id="pw"><img id="pi" alt="読み取ったタイムカードの写真"><i id="spot" hidden></i></div></div>
+      <div id="pbar"><button id="pn">次の写真</button><button id="zo" aria-label="縮小">－</button><button id="zi" aria-label="拡大">＋</button><span class="sp"></span><button id="px">閉じる</button></div>
+    </aside>
+    <article id="card" class="tc">
+      <div class="ch">
+        <div class="ym" id="ym"><select id="yy" aria-label="年"></select>年<select id="mm" aria-label="月"></select>月分<small id="smp" hidden>　サンプル</small></div>
+        <label class="nm">氏名<input id="nm" autocomplete="off" maxlength="30" placeholder="未入力"></label>
+      </div>
+      <div class="sum">
+        <div class="big"><span>就業時間の合計</span><b id="sw"></b><small id="sd"></small></div>
+        <dl id="sl"></dl>
+      </div>
+      <p id="warn" hidden></p>
+      <p id="rule"><span id="rt"></span></p>
+      <div class="lnks"><button class="lnk" id="ro">計算ルールを変える</button><button class="lnk" id="see">写真を見る</button></div>
+      <div class="acts" id="acts"><button class="btn go" data-x="xlsx">Excelで保存</button><button class="btn" data-x="csv">CSV</button><button class="btn" data-x="copy">表をコピー</button></div>
+      <table id="days" role="table" aria-label="日ごとの就業時間"><thead role="rowgroup"><tr role="row"><th role="columnheader">日</th><th role="columnheader">出勤</th><th role="columnheader">退勤</th><th role="columnheader">休憩</th><th role="columnheader">就業</th><th role="columnheader">残業</th><th role="columnheader" class="n">深夜</th><th role="columnheader" class="memo">備考</th></tr></thead><tbody role="rowgroup"></tbody><tfoot role="rowgroup"></tfoot></table>
+      <div id="foot"><span id="sv" role="status"></span><button class="lnk" id="un">元に戻す</button><button class="lnk" id="del">この表を消す</button></div>
+    </article>
+  </div>
+</section>
+
+<style>
+#mon .tc{max-width:860px;margin:0 auto}.mh{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;justify-content:space-between;padding-right:24px}.mh h2{font-size:24px;color:var(--form)}
+.mh select{min-height:44px;max-width:200px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--card)}
+#mt{width:100%;border-collapse:collapse;margin-top:12px}#mt th,#mt td{border:1px solid var(--line);padding:8px;text-align:right;font-weight:400;vertical-align:top}
+#mt th:first-child{text-align:left}#mt thead th{color:var(--form);font-size:13px;padding:4px 8px}#mt td{font-size:17px;white-space:nowrap}
+#mt td b{font:400 24px/1.2 var(--stamp);color:var(--ink)}#mt .bar{display:block;height:8px;margin-top:4px;background:var(--tint)}#mt .bar i{display:block;height:8px;background:var(--ink)}
+#mt .lnk{display:block;min-height:32px;text-align:left;white-space:nowrap}#mt tfoot th,#mt tfoot td{background:var(--tint);font-weight:700}#mt small{display:block;line-height:1.4}
+#mt .n{display:none}@container (min-width:560px){#mt .n{display:table-cell}}@container (max-width:400px){#mt th,#mt td{padding:8px 5px}#mt td{font-size:16px}#mt td b{font-size:22px}}
+#mx{margin:16px 0 0}#keep{display:flex;flex-wrap:wrap;gap:0 24px;justify-content:center;margin-top:12px}#bl{display:inline-flex;align-items:center;cursor:pointer;position:relative}#none{max-width:520px;margin:8vh auto;text-align:center}#none .btn{margin-top:20px}
+</style>
+<section id="mon" role="tabpanel" aria-labelledby="tm" hidden>
+  <div class="tc" id="mc">
+    <div class="mh"><h2>月ごとの就業時間</h2><label id="wl">氏名 <select id="who"></select></label></div>
+    <table id="mt"><thead><tr><th>月分</th><th>出勤</th><th>就業時間</th><th>残業</th><th class="n">深夜</th><th class="n">1日平均</th></tr></thead><tbody></tbody><tfoot></tfoot></table>
+    <div class="acts" id="mx"><button class="btn go" data-x="xlsx">Excelで保存</button><button class="btn" data-x="csv">CSV</button><button class="btn" data-x="copy">表をコピー</button></div>
+  </div>
+  <div id="keep"><button class="lnk" id="bs">バックアップを保存</button><label class="lnk" id="bl">バックアップを読み込む<input class="vh" id="bf" type="file" accept="application/json,.json"></label></div>
+  <div id="none"><h2>月ごとの合計は、ここに並びます</h2><p>写真を読み取ると、その月の合計が1行ずつ加わります。</p><button class="btn go" id="n1">写真を読み取る</button></div>
+</section>
+</main>
+
+<style>
+#rules{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:20px;border:0;border-radius:10px;background:var(--card);color:var(--text)}#rules::backdrop{background:#1a0d0ab0}
+#rules h2{font-size:24px;color:var(--form)}#rules fieldset{margin:14px 0 0;padding:12px 0 0;border:0;border-top:1px solid var(--line)}#rules legend{float:left;width:100%;padding:0;font-weight:700}#rules legend+*{clear:both}
+#rules select,#rules input{min-height:44px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);max-width:100%}#rules input{width:84px;text-align:center}#rules p{font-size:14px;margin-top:4px}
+#rules .end{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}#rules .end .btn{flex:1 1 200px}
+#dock{position:fixed;inset:auto 0 0;z-index:9;display:grid;pointer-events:none}#dock>*{pointer-events:auto}
+#toast{justify-self:center;display:flex;gap:16px;align-items:center;max-width:calc(100vw - 24px);margin:0 12px 12px;padding:6px 16px;min-height:48px;border-radius:8px;background:light-dark(#2a1512,#fff3ef);color:light-dark(#fff,#2a1512)}#toast button{flex:none;min-height:44px;border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;text-underline-offset:4px}
+#ask{padding:10px 16px max(12px,env(safe-area-inset-bottom));background:var(--mark);color:#2a1512}#ask>div{display:grid;gap:8px 20px;max-width:860px;margin:0 auto}
+#ask header{display:flex;gap:12px;align-items:baseline;justify-content:space-between}#ask b{font-size:18px}#ask header button,#none1{min-height:44px;border:0;background:none;color:#2a1512;font-weight:700;text-decoration:underline;text-underline-offset:4px;padding:0;white-space:nowrap}
+#ask p{font-size:14px;line-height:1.45}#crop{display:flex;gap:8px;flex-wrap:wrap}#crop img{display:block;height:64px;max-width:100%;object-fit:contain;border:2px solid #2a1512;border-radius:4px;background:#fff}
+#pickv{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#pickv .btn{border-color:#2a1512;color:#2a1512;min-height:48px;padding-inline:14px;font:700 16px "TC Gothic",sans-serif}#pickv .go{background:#2a1512;color:#fff}#pickv input{width:112px;height:48px;padding:0 8px;border:2px solid #2a1512;border-radius:8px;background:#fff;color:#111;text-align:center;font-size:18px}#pickv input::placeholder{color:#6b5a55;font-size:15px}
+@media (min-width:700px){#ask>div{grid-template-columns:auto 1fr}#ask header,#ask p{grid-column:1/-1}}
+#ask.mini{padding-block:4px}#ask.mini>div{display:none}#more2{display:none;width:100%;min-height:44px;border:0;background:none;color:#2a1512;font-weight:700}#ask.mini #more2{display:block}
+#drop{position:fixed;inset:12px;z-index:20;display:grid;place-items:center;border:4px dashed var(--ink);border-radius:14px;background:var(--bg);font-size:28px;font-weight:700;color:var(--ink)}
+</style>
+<dialog id="rules" aria-labelledby="rh">
+  <h2 id="rh">計算ルール</h2>
+  <p>この表に使います。次に読み取る表にも引き継がれます。</p>
+  <fieldset><legend>締め日</legend><select id="r-cl" aria-label="締め日"></select></fieldset>
+  <fieldset><legend>休憩の打刻がない日</legend>
+    <select id="r-bk" aria-label="休憩の引き方"><option value="six">6時間を超えた日に、決まった分を引く</option><option value="law">法律の最低時間を引く</option><option value="fixed">毎日、決まった分を引く</option><option value="none">引かない</option></select>
+    <span id="r-bmw"><input id="r-bm" inputmode="numeric" aria-label="引く分数"> 分</span>
+    <p id="r-bh"></p></fieldset>
+  <fieldset><legend>始業時刻より早い出勤</legend><input id="r-st" inputmode="numeric" placeholder="なし" aria-label="始業時刻"> から数える<p>9:00 と入れると、8:50 の打刻も 9:00 からの勤務として数えます。空なら打刻どおりです。</p></fieldset>
+  <fieldset><legend>残業</legend>1日 <input id="r-sd" inputmode="numeric" aria-label="残業の基準"> を超えた分<p>1日ごとの計算です。週40時間を超えた分は含みません。深夜は22時から翌5時までで、休憩の打刻がない日は深夜から休憩を引きません。</p></fieldset>
+  <fieldset><legend>端数</legend><select id="r-un" aria-label="端数の単位"><option value="1">1分単位（そのまま）</option><option value="5">5分単位</option><option value="10">10分単位</option><option value="15">15分単位</option><option value="30">30分単位</option></select>
+    <p>出勤を切り上げ、退勤を切り捨てます。日ごとの切り捨てで賃金を減らすことは労働基準法違反とされているため、給与計算には1分単位をおすすめします。</p></fieldset>
+  <div class="end"><button class="btn go" id="r-ok">閉じる</button><button class="btn" id="r-all">ほかの表も同じにする</button></div>
+</dialog>
+<div id="dock"><div id="toast" role="status" hidden><span></span><button></button></div>
+  <div id="ask" hidden><div>
+    <header><b id="ab"></b><button id="later">あとで</button></header><p id="as"></p><div id="crop"></div>
+    <form id="pickv"><span id="av" style="display:contents"></span><input id="ai" autocomplete="off" inputmode="numeric" maxlength="8"><button class="btn" id="aok">入れる</button><button type="button" id="none1">打刻なし</button></form>
+  </div><button id="more2"></button></div></div>
+<div id="drop" hidden>ここに写真を置く</div>
+<script src="js/logic.js"></script><script src="js/app.js"></script>
+</body>
+</html>
