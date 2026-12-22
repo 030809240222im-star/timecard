@@ -1,5 +1,5 @@
 // 電波のない所でも開けるように、アプリの部品を端末に置いておく
-const V = 'app-60a68e2ae7', PARTS = 'parts-61c72bd06d';
+const V = 'app-fd955c53d3', PARTS = 'parts-61c72bd06d';
 const SHELL = ["./", "index.html", "manifest.webmanifest", "LICENSES.txt", "js/app.js", "js/logic.js", "js/reader.js", "js/worker.js", "fonts/fonts.css", "fonts/gothic-400.woff2", "fonts/gothic-700.woff2", "fonts/dot.woff2", "fonts/pen.woff2", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== PARTS).map(k => caches.delete(k)))).then(() => self.clients.claim())));

@@ -182,7 +182,8 @@ const Reader = (() => {
         const t = rest[i], r = key.get(last) + (t.y - last.y) / q; if (Math.abs(t.x - last.x - k * (t.y - last.y)) > Math.max(best.a.h * .9, q * .4)) continue;
         if (Math.abs(r - t.v - M) > .38) {
           const N = Math.round(r) - t.v; if (M || dir * N < 27 || dir * N > 32 || Math.abs(r - Math.round(r)) > .38) continue;
-          if (!rest.slice(i + 1, i + 9).some(u => u.v !== t.v && Math.abs((u.y - t.y) / q - (u.v - t.v)) < .3 && Math.abs(u.x - t.x - k * (u.y - t.y)) < q * .4)) continue;
+          const lone = dir < 0 && Math.round(r) === 0 && t.v > 27 && t.p > .8 && Math.abs(r) < .2;  // 1日のすぐ上に1行だけある、前の月の末日
+          if (!lone && !rest.slice(i + 1, i + 9).some(u => u.v !== t.v && Math.abs((u.y - t.y) / q - (u.v - t.v)) < .3 && Math.abs(u.x - t.x - k * (u.y - t.y)) < q * .4)) continue;
           M = span = N;
         }
         key.set(t, t.v + M); on.push(t); const n = key.get(t) - key.get(last); if (n) q = q * .75 + (t.y - last.y) / n * .25; last = t;
@@ -460,7 +461,7 @@ const Reader = (() => {
       out.push({ d, p: P.map(([a, b]) => [q(a), q(b)]), brk: brk && !brk.hold ? brk.t : null, ...(brk && { rest: { hold: brk.hold, alt: brk.alt.filter(t => t <= 300), box: box(brk), ...(brk.why && { why: brk.why }) } }), note, odd: !!o?.bad,
         cells: P.flat().filter(Boolean).map(x => ({ t: q(x), role: x.role, hold: x.it.hold, sure: x.it.sure, ...(x.it.why && { why: x.it.why }), ...(opt.debug && { agree: x.it.agree, forced: x.it.forced }), alt: x.it.alt.map(show), box: box(x.it) })) });
     }
-    const top = day(lo), end = day(hi), first1 = D.M ? top : top === 1 && end >= 28 ? 1 : null;
+    const top = day(lo), end = day(hi), first1 = D.M ? top > 28 ? null : top : top === 1 && end >= 28 ? 1 : null;
     say('done', 1);
     return { ...title(items, D), first: first1, days: out, f, role, area, rows: [lo, hi], q: D.q, ...(opt.debug && { dbg: { items, L, C, D, day, cells, frameOf } }), cellBox: (d, i) => { for (let r = lo; r <= hi; r++) if (day(r) === d) return frameOf(r, i); } };
   }
