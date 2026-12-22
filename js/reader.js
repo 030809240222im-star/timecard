@@ -194,9 +194,18 @@ const Reader = (() => {
     let pts = [...by].map(([r, t]) => ({ r, x: t.x, y: t.y })).sort((p, q) => p.r - q.r); pts = pts.filter((p, i) => !i || p.y > pts[i - 1].y);
     const q = med(pts.slice(1).map((p, i) => (p.y - pts[i].y) / (p.r - pts[i].r)));
     const at = r => { let i = pts.findIndex(p => p.r >= r); if (i < 0) i = pts.length - 1; const a = pts[Math.max(0, i - 1)], b = pts[i]; if (b.r === r) return b.y; if (r > pts.at(-1).r) { const u = pts[Math.max(0, pts.length - 6)], v = pts.at(-1); return v.y + (r - v.r) * (v.y - u.y) / Math.max(1, v.r - u.r) || v.y + (r - v.r) * q; } if (r < pts[0].r) { const u = pts[0], v = pts[Math.min(pts.length - 1, 5)]; return u.y - (u.r - r) * (v.y - u.y) / Math.max(1, v.r - u.r); } return a.y + (b.y - a.y) * (r - a.r) / (b.r - a.r); };
-    const row = y => { let lo = pts[0].r - 2, hi = pts.at(-1).r + 2; for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; if (at(m) < y) lo = m; else hi = m; } return (lo + hi) / 2; };
+    const row = y => { let lo = pts[0].r - 8, hi = pts.at(-1).r + 8; for (let i = 0; i < 28; i++) { const m = (lo + hi) / 2; if (at(m) < y) lo = m; else hi = m; } return (lo + hi) / 2; };
     const X = med(pts.map(p => p.x - best.k * p.y));
     return { lo: pts[0].r, hi: pts.at(-1).r, M: span, q, k: best.k, X, x: y => X + best.k * y, at, row, h: med(on.map(t => t.h)), n: pts.length, right: med(on.map(t => t.w)) / 2 };
+  }
+
+  // 番号を読み落とした端の行も、打刻が行の間隔どおりに並んでいれば含める。「合計」などの行と、それより先は含めない
+  function reach(times, D, L, items) {
+    const label = items.filter(it => { const t = tidy(it.text); return /計|合|平均|日数/.test(t) && !/\d/.test(t) && it.cu < D.x(it.cv) + D.right * 4; }).map(it => L.row(it.cu, it.cv));
+    const end = Math.min(D.hi + 4, ...label.filter(r => r > D.hi + .4).map(r => Math.round(r) - 1)), top = Math.max(D.lo - 4, ...label.filter(r => r < D.lo - .4).map(r => Math.round(r) + 1));
+    let lo = D.lo, hi = D.hi;
+    for (const t of times) { const r = L.row(t.cu, t.cv), k = Math.round(r); if (Math.abs(r - k) < .3) { if (k > hi && k <= end) hi = k; if (k < lo && k >= top) lo = k; } }
+    return [lo, hi];
   }
 
   // 写真のゆがみ（下へ行くほど傾きが変わる）を、時刻が行にぴったり乗るように合わせる
@@ -232,7 +241,7 @@ const Reader = (() => {
   }
 
   // ---------- 見出し・年月・氏名・書き込み ----------
-  const HEAD = [[/休憩/, 'b'], [/[実实實][働動动勤]|[労劳勞][働動动]|就業時間|勤務時間|合[計计]|累[計计]|[時时][間间]$|^[計计]$|日数|遅刻|早退/, 'x'], [/出勤|出社|始業|開始|入室|[戻戾]|再入|^入$|入り/, 'i'], [/退勤|退社|終業|終了|退室|外出|^退$|退出/, 'o'], [/^出$/, '?']];
+  const HEAD = [[/休憩/, 'b'], [/[実实實]|[労劳勞][働動动]|就業時間|勤務時間|合[計计]|累[計计]|[時时][間间]$|^[計计]$|日数|遅刻|早退/, 'x'], [/出勤|出社|始業|開始|入室|[戻戾]|再入|^入$|入り/, 'i'], [/退勤|退社|終業|終了|退室|外出|^退$|退出/, 'o'], [/^出$/, '?']];
   const WORDS = ['有給休暇', '有休', '有給', '欠勤', '代休', '振休', '公休', '特休', '祝日', '半休', '早退', '遅刻', '直行直帰', '直行', '直帰', '研修', '出張', '夏季休暇', '年末年始', '休日', '休み'];
   // 表の1行目のすぐ上にある見出しの並びを拾う。「出」は「入」と対なら出、「退」と対なら入り
   function heads(items, D) {
@@ -287,7 +296,9 @@ const Reader = (() => {
       const v = all.filter(x => x[c]?.t != null).map(x => ({ v: x[c].t, a: x[a]?.t, b: x[b]?.t })), full = v.filter(x => x.a != null && x.b != null);
       const fits = [0, 45, 60, 75, 90].map(k => full.filter(x => Math.abs(gapOf(x.a, x.b) - k - x.v) <= 1).length), most = Math.max(0, ...fits), sum = fits.reduce((p, q) => p + q, 0);
       if (v.length > 2 && v.filter(x => x.v > 0 && x.v <= 120).length > v.length * .8) { guess[c] = 'b'; extra = true; }
-      else if (most >= 3 && sum >= full.length * .4) { guess[c] = 'x'; extra = true; }
+      else if (most >= 3 && sum >= full.length * .25) { guess[c] = 'x'; extra = true; }
+      // 「休憩」の時間の欄より右にあって、見出しが読めず、長さらしい値（3〜14時間）が並ぶ欄も打刻ではない
+      else if (!known[c] && known.slice(0, c).includes('b') && v.length > 2 && med(v.map(x => x.v)) >= 180 && med(v.map(x => x.v)) <= 840) { guess[c] = 'x'; extra = true; }
     }
     return { guess, extra };
   }
@@ -314,7 +325,7 @@ const Reader = (() => {
     if (h.length > 1) add(h.slice(1), m); out.delete(t); return [...out];
   }
   function doubt(C, cells, role) {
-    const wait = (it, alt) => { it.alt = [...new Set([...alt, ...it.alt])].slice(0, 4); it.sure = Math.min(it.sure, .5); it.hold = it.forced = true; }, punch = i => /[io]/.test(role[i]);
+    const wait = (it, alt, why) => { if (!it.hold) it.why = why; it.alt = [...new Set([...alt, ...it.alt])].slice(0, 4); it.sure = Math.min(it.sure, .5); it.hold = it.forced = true; }, punch = i => /[io]/.test(role[i]);
     // 時刻の順番が合わない日は、先頭の「1」を足すと合う欄を疑う（2:55 → 12:55）
     const c0 = role.indexOf('i'), start = med([...cells.values()].map(a => a[c0]?.t).filter(t => t != null));
     for (const a of cells.values()) {
@@ -322,23 +333,37 @@ const Reader = (() => {
       if (ev.length < 2 || good(ev)) continue;
       const low = ev.filter(e => e.t < 600 && !(e.i === c0 && Math.abs(e.t - start) < 120)); let best = null;
       for (let k = 1; k < 1 << low.length; k++) { const pick = low.filter((_, j) => k >> j & 1); if ((!best || pick.length < best.length) && good(ev.map(e => pick.includes(e) ? { ...e, t: e.t + 600 } : e))) best = pick; }
-      for (const e of best || []) wait(e.it, [e.t + 600, e.t]);
+      for (const e of best || []) wait(e.it, [e.t + 600, e.t], 'order');
     }
     C.cols.forEach((_, i) => {
       const list = [...cells.values()].map(a => a[i]).filter(it => it && it.t != null), v = list.filter(it => !it.hold).map(it => it.t); if (v.length < 5) return;
       const mid = med(v), dev = med(v.map(t => Math.abs(t - mid)));
-      if (role[i] === 'b') { const same = v.filter(t => t === mid).length; if (same >= v.length * .7) for (const it of list) if (!it.hold && it.t !== mid && nearby(it.t).includes(mid) && v.filter(t => t === it.t).length < 2) wait(it, [it.t, mid]); return; }
+      if (role[i] === 'b') { const same = v.filter(t => t === mid).length; if (same >= v.length * .7) for (const it of list) if (!it.hold && it.t !== mid && nearby(it.t).includes(mid) && v.filter(t => t === it.t).length < 2) wait(it, [it.t, mid], 'far'); return; }
       if (!punch(i)) return;
       const far = Math.max(45, dev * 6), near = Math.max(20, dev * 2.5), long = v.filter(t => t >= 1440).length;
       for (const it of list) {
         if (it.hold) continue;
         const off = t => Math.abs(t - mid), alt = nearby(it.t).sort((a, b) => off(a) - off(b));
         // 「28:34」のような24時を過ぎた書き方が、この1つだけ
-        if (it.t >= 1440 && long < 3) { wait(it, [it.t, ...alt.slice(0, 2)]); continue; }
+        if (it.t >= 1440 && long < 3) { wait(it, [it.t, ...alt.slice(0, 2)], 'far'); continue; }
         // ふだんから大きく外れ、1文字違えばふだんどおりで、似た時刻がほかの日にない
-        if (off(it.t) >= far && alt.length && off(alt[0]) <= near && v.filter(t => Math.abs(t - it.t) <= 45).length < 3) wait(it, [it.t, ...alt.filter(t => off(t) <= near).slice(0, 2)]);
+        if (off(it.t) >= far && alt.length && off(alt[0]) <= near && v.filter(t => Math.abs(t - it.t) <= 45).length < 3) wait(it, [it.t, ...alt.filter(t => off(t) <= near).slice(0, 2)], 'far');
       }
     });
+    // 実働の欄があれば検算する。「退勤−出勤−休憩」とぴったり合えば採用し、出勤か退勤が1文字違えば合う日は保留にする
+    const I = role.indexOf('i'), O = role.lastIndexOf('o'), B = role.indexOf('b'), X = role.indexOf('x');
+    if (I < 0 || O < 0 || X < 0 || role.filter(r => /[io]/.test(r)).length !== 2) return;
+    const full = [...cells.values()].filter(a => [I, O, X].every(i => a[i]?.t != null)), count = new Map(), left = a => gapOf(a[I].t, a[O].t) - a[X].t;
+    for (const a of full) count.set(left(a), (count.get(left(a)) || 0) + 1);
+    const usual = [...count].filter(([k, n]) => n > 2 && k >= 0 && k <= 180).map(x => x[0]), fit = (a, i, o) => { const k = gapOf(i, o) - a[X].t; return usual.includes(k) || (B >= 0 && a[B]?.t != null && a[B].t === k); };
+    const right = full.filter(a => fit(a, a[I].t, a[O].t)); if (right.length < 5 || right.length < full.length * .5) return;
+    for (const a of full) {
+      const i = a[I], o = a[O];
+      if (fit(a, i.t, o.t)) { for (const it of [i, o]) { it.hold = it.forced = false; delete it.why; it.sure = Math.max(it.sure, .99); it.proved = true; } continue; }
+      const near = (it, f) => [...new Set([...it.alt, ...nearby(it.t)])].filter(t => t !== it.t && f(t)), pi = near(i, t => fit(a, t, o.t)), po = near(o, t => fit(a, i.t, t));
+      if (a[X].sure < .9 || !a[X].agree) continue;
+      if (pi.length) wait(i, i.hold && !i.forced ? [pi[0], i.t] : [i.t, pi[0]], 'sum'); if (po.length) wait(o, o.hold && !o.forced ? [po[0], o.t] : [o.t, po[0]], 'sum');
+    }
   }
 
   // ---------- 1枚の写真を読む ----------
@@ -372,8 +397,7 @@ const Reader = (() => {
     say('sort', .55);
     const L = level(times, D, items), C = columns(times, D, L, heads(items, D));
     C.cols = C.cols.filter(c => c.head || c.t.length > 1 || times.length < 8 || c.t[0].c[0].p > .8);
-    // 番号を読み落とした端の行も、打刻が行の間隔どおりに並んでいれば含める
-    let lo = D.lo, hi = D.hi; for (const t of times) { const r = L.row(t.cu, t.cv), k = Math.round(r); if (Math.abs(r - k) < .3) { if (k > hi && k <= D.hi + 4) hi = k; if (k < lo && k >= D.lo - 4) lo = k; } }
+    const [lo, hi] = reach(times, D, L, items);
     const cells = new Map(), put = (r, c, it) => { if (!cells.has(r)) cells.set(r, C.cols.map(() => null)); const a = cells.get(r), o = a[c]; if (!o || it.c[0].p > o.c[0].p) a[c] = it; };
     C.cols.forEach((col, i) => { for (const it of col.t) { const r = Math.round(L.row(it.cu, it.cv)); if (r >= lo && r <= hi) { it.t = it.c[0].t; put(r, i, it); } } });
     const known = C.cols.map(c => c.role || null), plainR = roles(C, known, cells), pm = t => t != null && t < 720 ? t + 720 : t;
@@ -433,8 +457,8 @@ const Reader = (() => {
       if ((!e.length && !note) || d < 1 || d > 31) continue;
       let o = e.length ? order(e) : null; if (later && e.length > 1 && e.some(x => x.role === 'o' && x.t < 720) && e.some(x => x.role === 'i' && x.t > 960)) o = { ev: [...e].sort((a, b) => a.t - b.t), bad: 0 };
       const P = o ? pairs(o.ev) : [], q = x => x && x.it.t != null ? show(x.it.t) : null;
-      out.push({ d, p: P.map(([a, b]) => [q(a), q(b)]), brk: brk && !brk.hold ? brk.t : null, ...(brk?.hold && { rest: { alt: brk.alt.filter(t => t <= 300), box: box(brk) } }), note, odd: !!o?.bad,
-        cells: P.flat().filter(Boolean).map(x => ({ t: q(x), role: x.role, hold: x.it.hold, sure: x.it.sure, ...(opt.debug && { agree: x.it.agree, forced: x.it.forced }), alt: x.it.alt.map(show), box: box(x.it) })) });
+      out.push({ d, p: P.map(([a, b]) => [q(a), q(b)]), brk: brk && !brk.hold ? brk.t : null, ...(brk && { rest: { hold: brk.hold, alt: brk.alt.filter(t => t <= 300), box: box(brk), ...(brk.why && { why: brk.why }) } }), note, odd: !!o?.bad,
+        cells: P.flat().filter(Boolean).map(x => ({ t: q(x), role: x.role, hold: x.it.hold, sure: x.it.sure, ...(x.it.why && { why: x.it.why }), ...(opt.debug && { agree: x.it.agree, forced: x.it.forced }), alt: x.it.alt.map(show), box: box(x.it) })) });
     }
     const top = day(lo), end = day(hi), first1 = D.M ? top : top === 1 && end >= 28 ? 1 : null;
     say('done', 1);
@@ -458,6 +482,6 @@ const Reader = (() => {
   const hasInk = (g, W, H, d) => { const m = marks(g, W, H, d); return m.n > .012 && m.h > .15; };
   const scrawl = (g, W, H, d) => { const m = marks(g, W, H, d); return m.n > .035 && m.w > .25 && m.h > .28; };
 
-  return { pyramid, frame, turn, grab, detect, read, readOwn, guesses, clocks, fuse, split, dayColumn, level, columns, scan, show, med, tidy };
+  return { pyramid, frame, turn, grab, detect, read, readOwn, guesses, clocks, fuse, split, dayColumn, reach, level, columns, scan, show, med, tidy };
 })();
 globalThis.Reader = Reader;

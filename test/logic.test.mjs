@@ -1,4 +1,4 @@
-// 就業時間の計算 (js/logic.js) の試験。 node --test test/logic.test.mjs
+// 就業時間の計算 (js/logic.js) の試験
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -366,8 +366,24 @@ test('保留: 片づけたあとに、切り抜きの画像を残さない', () 
 });
 
 test('休憩の欄だけが読めない日は、休憩を保留にして候補と切り抜きを出す', () => {
-  const c = L.fromScan({ y: 2026, m: 10, name: '', first: 1, days: [{ d: 1, cells: [{ t: '9:00', role: 'i' }, { t: '18:00', role: 'o' }], brk: null, rest: { alt: [60, 66], img: 'data:x' }, note: '' }] }, 1), x = c.days[1];
+  const c = L.fromScan({ y: 2026, m: 10, name: '', first: 1, days: [{ d: 1, cells: [{ t: '9:00', role: 'i' }, { t: '18:00', role: 'o' }], brk: null, rest: { hold: true, alt: [60, 66], img: 'data:x', why: 'far' }, note: '' }] }, 1), x = c.days[1];
   assert.deepEqual([x.in, x.out], ['9:00', '18:00']);
-  assert.deepEqual(x.hold, { brk: { alt: [60, 66], img: ['data:x'] } });
+  assert.deepEqual(x.hold, { brk: { alt: [60, 66], img: ['data:x'], why: 'far' } });
   L.settle(x, 'brk', 45); assert.equal(x.hold, undefined); assert.equal(x.brk, 45);
+});
+
+test('見くらべ: 切り抜きが、出勤・退勤・休憩のそれぞれについてくる', () => {
+  const x = scan({ days: [D1({ cells: [cell('8:55', 'i', { pic: 'a' }), cell('12:01', 'o', { pic: 'b' }), cell('12:58', 'i', { pic: 'c' }), cell('18:03', 'o', { pic: 'd' })] })] }).days[3];
+  eq(x.pic, { in: ['a'], out: ['d'], brk: ['b', 'c'] });
+  const y = scan({ days: [D1({ cells: [cell('8:55', 'i', { pic: 'a' }), cell('18:03', 'o', { pic: 'd' })], brk: 45, rest: { hold: false, alt: [45], pic: 'r' } })] }).days[3];
+  eq([y.pic, y.brk, y.hold], [{ in: ['a'], out: ['d'], brk: ['r'] }, 45, undefined]);
+  eq(scan({ days: [D1({ cells: [cell('8:55', 'i'), cell('18:03', 'o')] })] }).days[3].pic, undefined);
+});
+test('見くらべ: 翌日の行に印字された夜勤の退勤は、切り抜きも前の日へ移る', () => {
+  const cards = []; L.merge(cards, [scan({ name: '夜勤太郎', y: 2026, m: 10, first: 1, days: [
+    { d: 1, cells: [cell('22:00', 'i', { pic: 'a' })] }, { d: 2, cells: [cell('6:02', 'o', { pic: 'b' }), cell('21:58', 'i', { pic: 'c' })] }, { d: 3, cells: [cell('6:01', 'o', { pic: 'e' })] }] })], { today: '2026-12-22', closing: 31, rules: L.RULES });
+  const D = cards[0].days; eq([D[1].out, D[1].pic, D[2].in, D[2].out, D[2].pic, D[3]], ['6:02', { in: ['a'], out: ['b'] }, '21:58', '6:01', { in: ['c'], out: ['e'] }, undefined]);
+});
+test('保留: ほかの日と大きく違うなどの理由がついてくる', () => {
+  eq(scan({ days: [D1({ cells: [cell('1:23', 'i', { hold: true, alt: ['1:23', '8:23'], why: 'far' }), cell('18:03', 'o')] })] }).days[3].hold, { in: { alt: ['1:23', '8:23'], why: 'far' } });
 });

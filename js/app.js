@@ -140,10 +140,11 @@ async function open(p) {
   } finally { URL.revokeObjectURL(url); }
 }
 // 欄を1つ切り抜く。f は読み取りのときに直した傾き
-function crop(cv, f, b, H = 72) {
+function crop(cv, f, b, H = 72, q = .72) {
   const k = H / b.h, c = document.createElement('canvas'), g = c.getContext('2d'); c.height = H; c.width = Math.round(Math.min(320, b.w * k));
-  g.scale(k, k); g.translate(-b.x, -b.y); g.rotate(-f.th); g.translate(-f.cx, -f.cy); g.imageSmoothingQuality = 'high'; g.drawImage(cv, 0, 0); return c.toDataURL('image/jpeg', .72);
+  g.scale(k, k); g.translate(-b.x, -b.y); g.rotate(-f.th); g.translate(-f.cx, -f.cy); g.imageSmoothingQuality = 'high'; g.drawImage(cv, 0, 0); return c.toDataURL('image/jpeg', q);
 }
+const cut = (u, alt) => /^data:image\/jpeg;base64,[\w+/=]+$/.test(u) ? `<img src="${u}" alt="${esc(alt)}">` : '';
 const WHY = {
   empty: '文字が見つかりませんでした。カードがはっきり写るように、明るい所で撮ってください。',
   nodays: '日付の列（1〜31の数字）が見つかりませんでした。カード全体が入るように、真上から撮ってください。',
@@ -164,10 +165,11 @@ async function take(files, opt = {}) {
       const p = { file }; let cv; try { cv = await open(p); } catch { throw new Error('open'); }
       const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height), r = await ask({ type: 'scan', w: cv.width, h: cv.height, buf: px.data.buffer }, [px.data.buffer], v => { run.v = v; drawFeed(); });
       if (r.error) throw new Error(r.error);
-      const i = S.pics.push(p) - 1, at = S.box[i] = { f: r.f, w: p.w, h: p.h, days: {} };
+      const i = S.pics.push(p) - 1, all = r.days.flatMap(o => o.cells), at = S.box[i] = { f: r.f, w: p.w, h: p.h, days: {}, tough: all.filter(x => x.hold).length >= Math.max(3, all.length * .1) };
       for (const o of r.days) {
-        if (o.cells.some(x => x.hold)) for (const x of o.cells) x.img = crop(cv, r.f, x.box);
-        if (o.rest) o.rest.img = crop(cv, r.f, o.rest.box);
+        const held = o.cells.some(x => x.hold);
+        for (const x of o.cells) { x.pic = crop(cv, r.f, x.box, 56, .5); if (held) x.img = crop(cv, r.f, x.box); }
+        if (o.rest) { o.rest.pic = crop(cv, r.f, o.rest.box, 56, .5); if (o.rest.hold) o.rest.img = crop(cv, r.f, o.rest.box); }
         const c = [...o.cells], b = at.days[o.d] = {}; if (c[0]?.role === 'i') b.in = [c.shift().box]; if (c.at(-1)?.role === 'o') b.out = [c.pop().box]; if (c.length || o.rest) b.brk = c.length ? c.map(x => x.box) : [o.rest.box];
       }
       cv.width = cv.height = 0; r.name = L.nearName(r.name, names());
@@ -176,7 +178,7 @@ async function take(files, opt = {}) {
     run.k++;
   }
   const last = newest(), before = new Map(S.cards.map(c => [c.id, JSON.stringify(c)])), m = L.merge(S.cards, reads, { today: today(), closing: last?.closing ?? 31, rules: last?.rules ?? L.RULES, demo: opt.demo });
-  for (const { photos, id } of m.from) for (const p of photos) (S.src[p - 1] ??= []).push(id);
+  for (const { photos, id } of m.from) for (const p of photos) { (S.src[p - 1] ??= []).push(id); if (S.box[p - 1].tough) get(id).look ??= true; }  // 迷った字の多いカードは、はじめから写真と並べて見せる
   S.run = null; clock();
   if (m.ids.length) {
     S.undo.push(m.ids.map(id => [id, before.get(id) ?? 'null'])); S.cur = m.ids[0]; S.feed = false; S.pi = 0; S.skip.clear();
@@ -211,11 +213,12 @@ function drawCard() {
   const on = $('#chips [aria-pressed=true]'); $('#chips').scrollLeft = on.offsetLeft - $('#chips').offsetLeft - 24;
   $('#yy').innerHTML = Array.from({ length: hi - lo + 1 }, (_, i) => `<option>${hi - i}</option>`).join('');
   $('#yy').value = c.y; $('#mm').value = c.m; $('#nm').value = c.name; $('#smp').hidden = !c.demo;
+  const pics = Object.values(c.days).some(x => x.pic), look = pics && !!c.look; $('#cw').hidden = !pics; $('#cmp').checked = look; $('#cn').hidden = !look; $('#days').classList.toggle('look', look);
   const P = L.period(c.y, c.m, c.closing), open = new Set($$('#days .open').map(t => t.dataset.d));
   $('#days tbody').innerHTML = P.map(({ d, mo, w }) => {
     const n = `${mo}月${d}日`, j = f => `--r:${(d * 7 + f * 3) % 5 - 2}`;
     return `<tr role="row" data-d="${d}" class="w${w}"><th role="rowheader" scope="row"><button class="dn" aria-expanded="false" aria-label="${n}（${WEEK[w]}）の備考">${d}<small>${WEEK[w]}</small></button></th>`
-      + [['in', '出勤', 0], ['out', '退勤', 1], ['brk', '休憩', 2]].map(([f, t, k]) => `<td role="cell" data-c style="${j(k)}"><input id="f${d}${f}" data-f="${f}" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="${n} ${t}"></td>`).join('')
+      + [['in', '出勤', 0], ['out', '退勤', 1], ['brk', '休憩', 2]].map(([f, t, k]) => `<td role="cell" data-c style="${j(k)}"><span class="pc" hidden></span><input id="f${d}${f}" data-f="${f}" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="${n} ${t}"></td>`).join('')
       + `<td role="cell" class="w"></td><td role="cell" class="o"></td><td role="cell" class="n"></td><td role="cell" class="memo"><input id="f${d}note" data-f="note" autocomplete="off" maxlength="40" placeholder="備考" aria-label="${n} 備考"><span class="ng"></span><span class="md"></span></td></tr>`;
   }).join('');
   for (const { d } of P) { fill(c, d); if (open.has(String(d))) row(d).classList.add('open'); }
@@ -228,6 +231,8 @@ function fill(c, d) {
     const el = q(`[data-f=${f}]`), held = !!x.hold?.[f], lone = !held && f !== 'brk' && (x.in || x.out || x.hold) && !x[f];
     el.value = held ? '' : f === 'brk' ? ok ? hm(r.brk) : x.brk != null ? hm(x.brk) : '' : x[f] || '';
     el.placeholder = held ? '保留' : lone ? '打刻なし' : '';
+    const pc = el.previousElementSibling, v = c.look ? x.pic?.[f] : null; pc.hidden = !v; const at = v && f === 'brk' && !x.ed?.brk && (x.mid || []).flat().length === v.length ? x.mid.flat() : [];
+    pc.innerHTML = v ? v.map((u, i) => cut(u, `${d}日の${NAME[f]}の写真`) + (at[i] ? `<small>${esc(at[i])}</small>` : '')).join('') : '';  // 休憩は、昼の打刻も1つずつ見くらべられるように
     el.parentNode.className = [x.ed?.[f] && 'pen', held && 'hold', x.chk?.[f] && 'chk', f === 'brk' && r.how === 'rule' && 'auto', lone && 'gone'].filter(Boolean).join(' ');
   }
   q('.w').textContent = ok ? hm(r.work) : ''; q('.o').textContent = r.ot ? hm(r.ot) : ''; q('.n').textContent = r.night ? hm(r.night) : '';
@@ -251,6 +256,7 @@ function sums(c) {
 function changed(c, d) { save(c); if (d) fill(c, d); sums(c); $('#un').hidden = false; drawAsk(); status(); }
 $('#chips').onclick = e => { const b = e.target.closest('button'); if (b) { S.cur = b.dataset.id; S.pi = 0; S.zoomed = false; draw(); } };
 
+$('#cmp').onchange = e => { const c = cur(); c.look = e.target.checked; save(c); drawCard(); drawAsk(); };
 const table = $('#days');
 table.addEventListener('change', e => {
   const el = e.target, f = el.dataset.f, c = cur(), d = el.closest('tr')?.dataset.d;
@@ -295,6 +301,7 @@ $('#del').onclick = () => {
 // ---------- 保留の入力と、写真との見比べ ----------
 const mine = c => S.pics.map((_, i) => i).filter(i => S.src[i]?.includes(c.id));
 const NAME = { in: '出勤', out: '退勤', brk: '休憩' };
+const WHYHOLD = { far: 'ほかの日と大きく違うので、', order: '前後の打刻と順番が合わないので、', sum: 'カードの実働時間と計算が合わないので、' };
 function asks(c) {
   const a = [];
   if (c.ask) a.push({ key: 'ym', b: '何月分かを読み取れませんでした', s: `${month(c)}で合っていますか？ 違うときは上の欄で直してください。`, chips: [[1, `${c.m}月分で合っている`]] });
@@ -303,7 +310,7 @@ function asks(c) {
     const x = c.days[d], h = x?.hold?.[f], why = x?.chk?.[f]; if (!h && !why) continue;
     const now = f === 'brk' ? why && x.in && x.out ? L.calc(x, c.rules).brk : null : x[f] || null, say = v => f === 'brk' ? `${v}分` : v;
     a.push({ key: d + f, d, f, held: !!h, b: `${d}日(${WEEK[w]}) ${NAME[f]}`, img: [].concat(h?.img ?? []),
-      s: h ? h.alt.length ? '自信がないので保留にしました。合うものを押すか、入力してください。' : '読み取れなかったので保留にしました。写真を見て入力してください。' : why + '。',
+      s: h ? h.alt.length ? `${WHYHOLD[h.why] || '自信がないので'}保留にしました。合うものを押すか、入力してください。` : '読み取れなかったので保留にしました。写真を見て入力してください。' : why + '。',
       chips: h ? h.alt.map(v => [v, say(v)]) : now != null ? [[now, `${say(f === 'brk' ? now : now)} で合っている`]] : [], input: f === 'brk' ? '何分' : '時刻', none: f === 'brk' ? '打刻なし（自動で引く）' : '打刻なし' });
   }
   return a;
@@ -317,7 +324,7 @@ function drawAsk(go) {
   $('#more2').textContent = `入力していない所が${all.length}か所あります。続きを入力する`;
   if (!a) return drawSpot();
   $('#ab').textContent = a.b + (list.length > 1 ? `（あと${list.length}か所）` : ''); $('#as').textContent = a.s; $('#later').hidden = false;
-  $('#crop').innerHTML = a.img?.map(u => /^data:image\/jpeg;base64,[\w+/=]+$/.test(u) ? `<img src="${u}" alt="${esc(a.b)}の切り抜き">` : '').join('') || ''; $('#crop').hidden = !a.img?.length;
+  $('#crop').innerHTML = a.img?.map(u => cut(u, a.b + 'の切り抜き')).join('') || ''; $('#crop').hidden = !a.img?.length;
   $('#av').innerHTML = a.chips.map(([v, t], i) => `<button type="button" class="btn${i ? '' : ' go'}" data-v="${esc(v)}">${esc(t)}</button>`).join('');
   const i = $('#ai'); if (i.dataset.key !== c.id + a.key) { i.value = ''; i.dataset.key = c.id + a.key; }
   i.hidden = $('#aok').hidden = !a.input; i.placeholder = a.input || ''; i.inputMode = a.key === 'name' ? 'text' : 'numeric'; i.maxLength = a.key === 'name' ? 30 : 8; i.setAttribute('aria-label', `${a.b} ${a.input || ''}`);
@@ -334,7 +341,7 @@ function answer(v) {
   let val = v; if (a.f === 'brk') val = v === '' || v == null ? null : typeof v === 'number' ? v : L.span(String(v)); else val = v === '' || v == null ? '' : L.time(v);
   if (v !== '' && v != null && (val === null || val === '')) return toast(a.f === 'brk' ? '60 か 1:00 のように入れてください' : '時刻として読めませんでした。0855 か 8:55 のように入れてください');
   mark(c.id); L.settle(c.days[a.d], a.f, val); changed(c, a.d); drawAsk(true);
-  if (!asks(c).length) { toast('保留と確認が、すべて終わりました'); drawCard(); }
+  if (!asks(c).length) { toast('保留と確認が、すべて終わりました。' + (c.look ? '読めた数字も、写真と見くらべておくと安心です。' : '')); drawCard(); }
 }
 $('#av').onclick = e => { const b = e.target.closest('button'); if (b) answer(todo(cur())[0].f === 'brk' ? +b.dataset.v : b.dataset.v); };
 $('#pickv').onsubmit = e => { e.preventDefault(); const i = $('#ai'), v = i.value.trim(); if (!v) return i.focus(); i.value = ''; answer(v); if (!$('#ask').hidden && !$('#ask').classList.contains('mini') && !i.hidden && !touch.matches) i.focus(); };
@@ -483,7 +490,7 @@ async function send(kind, btn) {
   } catch (e) { console.error(e); toast('ファイルを作れませんでした。「表をコピー」を使ってください'); } finally { btn.disabled = false; btn.textContent = was; }
 }
 for (const b of $$('[data-x]')) b.onclick = () => send(b.dataset.x, b);
-$('#bs').onclick = () => give(`タイムカード集計_バックアップ_${today()}.json`, new Blob([JSON.stringify({ app: 'timecard', v: 1, cards: S.cards.filter(c => !c.demo) })], { type: 'application/json' })).then(ok => ok && toast('バックアップを保存しました'));
+$('#bs').onclick = () => give(`タイムカード集計_バックアップ_${today()}.json`, new Blob([JSON.stringify({ app: 'timecard', v: 1, cards: S.cards.filter(c => !c.demo) }, (k, v) => k === 'pic' ? undefined : v)], { type: 'application/json' })).then(ok => ok && toast('バックアップを保存しました'));
 $('#bf').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {

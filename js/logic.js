@@ -131,11 +131,16 @@ const L = (() => {
     });
     return [...new Set(out.sort((a, b) => a[0] - b[0]).map(x => x[1]))].slice(0, 4);
   }
-  const waiting = e => ({ alt: e.c.alt ?? [], ...(e.c.img && { img: e.c.img }) });
+  const waiting = e => ({ alt: e.c.alt ?? [], ...(e.c.img && { img: e.c.img }), ...(e.c.why && { why: e.c.why }) });
+  // 見くらべるための切り抜きを、欄ごとに集める
+  function pics(s) {
+    const p = {}, add = (f, list) => { const v = list.map(e => e?.c?.pic).filter(Boolean); if (v.length) p[f] = v; };
+    add('in', [s.in]); add('out', [s.out]); add('brk', s.mid.flat()); return Object.keys(p).length ? { pic: p } : {};
+  }
   function build(s) {
     const x = { in: '', out: '', mid: [], chk: {} }, hold = {};
     for (const f of ['in', 'out']) if (s[f]) { if (s[f].c?.hold) hold[f] = waiting(s[f]); else x[f] = s[f].t; }
-    if (s.mid.some(m => m.some(e => e.c?.hold))) { const img = s.mid.flat().map(e => e.c?.img).filter(Boolean); hold.brk = { alt: rests(s.mid), ...(img.length && { img }) }; }
+    if (s.mid.some(m => m.some(e => e.c?.hold))) { const img = s.mid.flat().map(e => e.c?.img).filter(Boolean); const why = s.mid.flat().map(e => e.c?.hold && e.c.why).find(Boolean); hold.brk = { alt: rests(s.mid), ...(img.length && { img }), ...(why && { why }) }; }
     else x.mid = s.mid.map(m => m.map(e => e.t));
     if (s.in && !s.out) x.chk.out = '退勤の打刻がありません'; else if (!s.in && s.out) x.chk.in = '出勤の打刻がありません';
     if (s.gap) x.chk.brk = '休憩の打刻が片方だけです';
@@ -144,19 +149,22 @@ const L = (() => {
       for (const v of x.mid.flat()) t = after(mins(v), t);
       if (t > end) x.chk.brk = '休憩の打刻の順番が合いません';
     }
-    return Object.keys(hold).length ? { ...x, hold } : x;
+    return { ...x, ...(Object.keys(hold).length && { hold }), ...pics(s) };
   }
   function row(o) {
     const ev = o.cells ? o.cells.map(c => ({ k: c.role, t: c.t, c })) : events(o.p ?? []), note = str(o.note, 40);
     let s = shape(ev), lead;
     if (ev[0]?.k === 'o') {
       const rest = shape(ev.slice(1)), e = ev[0];
-      lead = { t: e.t, ...(e.c?.hold && { hold: waiting(e) }), rest: build(rest) };
+      lead = { t: e.t, ...(e.c?.hold && { hold: waiting(e) }), ...(e.c?.pic && { pic: e.c.pic }), rest: build(rest) };
       if (rest.in && !rest.out) s = rest;  // 前の月から続く夜勤の退勤など。この日の出勤はあとにある
     }
     if (!ev.length && !note) return null;
     const x = build(s);
-    if (o.rest && !x.hold?.brk && !x.mid.length) x.hold = { ...x.hold, brk: { alt: (o.rest.alt ?? []).slice(0, 4), ...(o.rest.img && { img: [o.rest.img] }) } };  // 休憩の欄はあるが読めない
+    if (o.rest && !x.mid.length) {  // 休憩の時間が書いてある欄
+      if (o.rest.hold && !x.hold?.brk) x.hold = { ...x.hold, brk: { alt: (o.rest.alt ?? []).slice(0, 4), ...(o.rest.img && { img: [o.rest.img] }), ...(o.rest.why && { why: o.rest.why }) } };
+      if (o.rest.pic) x.pic = { ...x.pic, brk: [o.rest.pic] };
+    }
     return { ...x, brk: int(o.brk, 0, 600), note, ...(lead && { lead }) };
   }
   function fromScan(r, photo) {
@@ -202,7 +210,8 @@ const L = (() => {
       if (!l || start == null || a.out || a.hold?.out || a.ed || b.ed || (mins(l.t) ?? 420) + 1440 - start > 960) continue;
       a.chk = { ...a.chk }; delete a.chk.out;
       if (l.hold) a.hold = { ...a.hold, out: l.hold }; else a.out = l.t;
-      delete b.hold; delete b.lead; Object.assign(b, l.rest);
+      if (l.pic) a.pic = { ...a.pic, out: [l.pic] };
+      delete b.hold; delete b.lead; delete b.pic; Object.assign(b, l.rest);
       if (!b.in && !b.out && !b.note && !b.hold) delete c.days[P[i].d];
     }
   }
@@ -242,7 +251,7 @@ const L = (() => {
     const seen = new Map();
     for (const c of new Set(fresh.map(x => x[0]))) {
       link(c); seen.set(c, odd(c));
-      for (const d in c.days) if (c.days[d].lead) c.days[d].lead = JSON.parse(JSON.stringify(c.days[d].lead, (k, v) => k === 'img' ? undefined : v));  // つながらなかった分の切り抜きは持たない
+      for (const d in c.days) if (c.days[d].lead) c.days[d].lead = JSON.parse(JSON.stringify(c.days[d].lead, (k, v) => k === 'img' || k === 'pic' ? undefined : v));  // つながらなかった分の切り抜きは持たない
     }
     for (const [c, d] of fresh) {
       const x = c.days[d];
